@@ -1,9 +1,11 @@
 import os
 
 # Translate table: wall/newline -> 0, open -> 1, S -> 2, E -> 3.
-_TABLE = bytes(
-    0 if i in (35, 10) else 2 if i == 83 else 3 if i == 69 else 1
-    for i in range(256)
+# Written as runs of one byte so the compiler folds it to a constant
+# instead of building it cell by cell at start-up.
+_TABLE = (
+    b"\x01" * 10 + b"\x00" + b"\x01" * 24 + b"\x00" + b"\x01" * 33
+    + b"\x03" + b"\x01" * 13 + b"\x02" + b"\x01" * 172
 )
 
 
@@ -17,18 +19,29 @@ def solve(chunk):
     man = abs(sr - er) + abs(sc - ec)
     if man == 1:
         return 1
-    walls = chunk.count(35)
-    if not walls:
+    if 35 not in chunk:
         return man
+    # Estimate the wall share from a strided sample of about 4,096
+    # cells instead of counting every wall: the share only picks the
+    # grid representation below, and a full count is a whole extra
+    # pass over the maze. An odd step keeps the sample from lining
+    # up with alternating wall/open rows or a pillar lattice.
+    step = len(chunk) // 4096 or 1
+    if step > 1 and not step % 2:
+        step += 1
+    sampled = chunk[::step]
+    walls = sampled.count(35)
     # Flat grid padded with a wall row above and below. The newline at
     # the end of every row translates to a wall, so left/right moves
     # never wrap into the neighbouring row and the padding rows stop
     # moves off the top and bottom edges. A list of small ints indexes
-    # faster than a bytearray when the search visits much of the grid;
-    # for dense mazes, where one side is usually shut in and the search
-    # ends after a few cells, the bytearray avoids the conversion cost.
+    # faster than a bytearray when the search visits much of the grid,
+    # which corridor and perfect mazes (about half walls) do; only
+    # when walls clearly dominate, where one side is usually shut in
+    # and the search ends after a few cells, does the bytearray win
+    # by avoiding the conversion cost.
     raw = b"\0" * stride + chunk.translate(_TABLE) + b"\0" * stride
-    g = list(raw) if walls * 2 <= len(chunk) else bytearray(raw)
+    g = list(raw) if walls * 20 <= len(sampled) * 11 else bytearray(raw)
     # Bidirectional BFS, one whole level at a time, always expanding
     # the smaller frontier. Visited cells are marked in place: 2 from
     # S, 3 from E. The first time an expansion steps onto a cell the
