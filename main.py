@@ -265,11 +265,13 @@ def solve(chunk):
 
 
 def main():
-    name = os.listdir("/input")[0]
-    with open("/input/" + name, "rb") as f:
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    name = os.listdir(in_dir)[0]
+    with open(in_dir + "/" + name, "rb") as f:
         data = f.read()
     out = "\n".join(str(solve(chunk)) for chunk in data.split(b"\n\n"))
-    with open("/output/" + name[:-3] + ".out", "w") as f:
+    with open(out_dir + "/" + name[:-3] + ".out", "w") as f:
         f.write(out + "\n")
 
 
