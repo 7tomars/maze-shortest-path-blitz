@@ -1,291 +1,166 @@
+#!/usr/bin/env python3
+"""Maze shortest-path solver.
+
+Input: one file holding several mazes separated by a blank line.
+Each maze is a rectangle of '#', '.', 'S', 'E'. Output one integer
+per maze: the 4-directional shortest path length from S to E, or -1.
+
+Bidirectional BFS over a flat bytearray grid; each side marks its
+visited cells with its own byte, frontiers are lists of flat indices.
+"""
 import os
+import sys
+from glob import glob
 
-# Translate table: wall/newline -> 0, open -> 1, S -> 2, E -> 3.
-# Written as runs of one byte so the compiler folds it to a constant
-# instead of building it cell by cell at start-up.
-_TABLE = (
-    b"\x01" * 10 + b"\x00" + b"\x01" * 24 + b"\x00" + b"\x01" * 33
-    + b"\x03" + b"\x01" * 13 + b"\x02" + b"\x01" * 172
-)
+WALL = 35
+START = 83
+GOAL = 69
 
 
-def solve(chunk):
-    s = chunk.find(b"S")
-    e = chunk.find(b"E")
-    nl = chunk.find(b"\n")
-    stride = (nl if nl >= 0 else len(chunk)) + 1
-    sr, sc = divmod(s, stride)
-    er, ec = divmod(e, stride)
-    man = abs(sr - er) + abs(sc - ec)
-    if man == 1:
-        return 1
-    if 35 not in chunk:
-        return man
-    # Estimate the wall share from a strided sample of about 4,096
-    # cells instead of counting every wall: the share only picks the
-    # grid representation below, and a full count is a whole extra
-    # pass over the maze. An odd step keeps the sample from lining
-    # up with alternating wall/open rows or a pillar lattice.
-    step = len(chunk) // 4096 or 1
-    if step > 1 and not step % 2:
-        step += 1
-    sampled = chunk[::step]
-    walls = sampled.count(35)
-    # Flat grid padded with a wall row above and below. The newline at
-    # the end of every row translates to a wall, so left/right moves
-    # never wrap into the neighbouring row and the padding rows stop
-    # moves off the top and bottom edges. A list of small ints indexes
-    # faster than a bytearray when the search visits much of the grid,
-    # which corridor and perfect mazes (about half walls) do; only
-    # when walls clearly dominate, where one side is usually shut in
-    # and the search ends after a few cells, does the bytearray win
-    # by avoiding the conversion cost.
-    raw = b"\0" * stride + chunk.translate(_TABLE) + b"\0" * stride
-    g = list(raw) if walls * 20 <= len(sampled) * 11 else bytearray(raw)
-    # Bidirectional BFS, one whole level at a time, always expanding
-    # the smaller frontier. Visited cells are marked in place: 2 from
-    # S, 3 from E. The first time an expansion steps onto a cell the
-    # other side has visited, the two search balls touch; because the
-    # balls were disjoint before this level and their radii sum grows
-    # by one per level, that sum is exactly the shortest-path length.
-    # A frontier of one cell (a corridor) is walked step by step
-    # without building a new frontier list per level.
-    fa = [s + stride]
-    fb = [e + stride]
-    da = 0
-    db = 0
-    while True:
-        if len(fa) <= len(fb):
-            while len(fa) == 1:
-                u = fa[0]
-                da += 1
-                n = 0
-                a = b = c = 0
-                v = u - 1
-                x = g[v]
-                if x == 1:
-                    a = v
-                    n = 1
-                elif x == 3:
-                    return da + db
-                v = u + 1
-                x = g[v]
-                if x == 1:
-                    if n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 3:
-                    return da + db
-                v = u - stride
-                x = g[v]
-                if x == 1:
-                    if n == 2:
-                        c = v
-                        n = 3
-                    elif n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 3:
-                    return da + db
-                v = u + stride
-                x = g[v]
-                if x == 1:
-                    if n == 3:
-                        g[a] = 2
-                        g[b] = 2
-                        g[c] = 2
-                        g[v] = 2
-                        fa = [a, b, c, v]
-                        break
-                    elif n == 2:
-                        c = v
-                        n = 3
-                    elif n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 3:
-                    return da + db
-                if n == 0:
-                    return -1
-                if n == 1:
-                    g[a] = 2
-                    fa[0] = a
-                    continue
-                g[a] = 2
-                g[b] = 2
-                if n == 3:
-                    g[c] = 2
-                    fa = [a, b, c]
-                else:
-                    fa = [a, b]
-                break
-            if len(fa) > len(fb):
-                continue
-            da += 1
-            new = []
-            append = new.append
-            for u in fa:
-                v = u - 1
-                x = g[v]
-                if x == 1:
-                    g[v] = 2
-                    append(v)
-                elif x == 3:
-                    return da + db
-                v = u + 1
-                x = g[v]
-                if x == 1:
-                    g[v] = 2
-                    append(v)
-                elif x == 3:
-                    return da + db
-                v = u - stride
-                x = g[v]
-                if x == 1:
-                    g[v] = 2
-                    append(v)
-                elif x == 3:
-                    return da + db
-                v = u + stride
-                x = g[v]
-                if x == 1:
-                    g[v] = 2
-                    append(v)
-                elif x == 3:
-                    return da + db
-            if not new:
-                return -1
-            fa = new
+def solve_maze(rows):
+    height = len(rows)
+    if height == 0:
+        return -1
+    width = len(rows[0])
+    if width == 0:
+        return -1
+    grid = bytearray(b"".join(rows))
+    try:
+        start = grid.index(START)
+        goal = grid.index(GOAL)
+    except ValueError:
+        return -1
+    if start == goal:
+        return 0
+    mark_a = 1
+    mark_b = 2
+    grid[start] = mark_a
+    grid[goal] = mark_b
+    front_a = [start]
+    front_b = [goal]
+    dist_a = 0
+    dist_b = 0
+    w = width
+    total = w * height
+    while front_a and front_b:
+        if len(front_a) <= len(front_b):
+            dist_a += 1
+            nxt = []
+            append = nxt.append
+            for cell in front_a:
+                col = cell % w
+                if col:
+                    nb = cell - 1
+                    v = grid[nb]
+                    if v == mark_b:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_a:
+                        grid[nb] = mark_a
+                        append(nb)
+                if col != w - 1:
+                    nb = cell + 1
+                    v = grid[nb]
+                    if v == mark_b:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_a:
+                        grid[nb] = mark_a
+                        append(nb)
+                nb = cell - w
+                if nb >= 0:
+                    v = grid[nb]
+                    if v == mark_b:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_a:
+                        grid[nb] = mark_a
+                        append(nb)
+                nb = cell + w
+                if nb < total:
+                    v = grid[nb]
+                    if v == mark_b:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_a:
+                        grid[nb] = mark_a
+                        append(nb)
+            front_a = nxt
         else:
-            while len(fb) == 1:
-                u = fb[0]
-                db += 1
-                n = 0
-                a = b = c = 0
-                v = u - 1
-                x = g[v]
-                if x == 1:
-                    a = v
-                    n = 1
-                elif x == 2:
-                    return da + db
-                v = u + 1
-                x = g[v]
-                if x == 1:
-                    if n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 2:
-                    return da + db
-                v = u - stride
-                x = g[v]
-                if x == 1:
-                    if n == 2:
-                        c = v
-                        n = 3
-                    elif n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 2:
-                    return da + db
-                v = u + stride
-                x = g[v]
-                if x == 1:
-                    if n == 3:
-                        g[a] = 3
-                        g[b] = 3
-                        g[c] = 3
-                        g[v] = 3
-                        fb = [a, b, c, v]
-                        break
-                    elif n == 2:
-                        c = v
-                        n = 3
-                    elif n:
-                        b = v
-                        n = 2
-                    else:
-                        a = v
-                        n = 1
-                elif x == 2:
-                    return da + db
-                if n == 0:
-                    return -1
-                if n == 1:
-                    g[a] = 3
-                    fb[0] = a
-                    continue
-                g[a] = 3
-                g[b] = 3
-                if n == 3:
-                    g[c] = 3
-                    fb = [a, b, c]
-                else:
-                    fb = [a, b]
-                break
-            if len(fa) <= len(fb):
-                continue
-            db += 1
-            new = []
-            append = new.append
-            for u in fb:
-                v = u - 1
-                x = g[v]
-                if x == 1:
-                    g[v] = 3
-                    append(v)
-                elif x == 2:
-                    return da + db
-                v = u + 1
-                x = g[v]
-                if x == 1:
-                    g[v] = 3
-                    append(v)
-                elif x == 2:
-                    return da + db
-                v = u - stride
-                x = g[v]
-                if x == 1:
-                    g[v] = 3
-                    append(v)
-                elif x == 2:
-                    return da + db
-                v = u + stride
-                x = g[v]
-                if x == 1:
-                    g[v] = 3
-                    append(v)
-                elif x == 2:
-                    return da + db
-            if not new:
-                return -1
-            fb = new
+            dist_b += 1
+            nxt = []
+            append = nxt.append
+            for cell in front_b:
+                col = cell % w
+                if col:
+                    nb = cell - 1
+                    v = grid[nb]
+                    if v == mark_a:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_b:
+                        grid[nb] = mark_b
+                        append(nb)
+                if col != w - 1:
+                    nb = cell + 1
+                    v = grid[nb]
+                    if v == mark_a:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_b:
+                        grid[nb] = mark_b
+                        append(nb)
+                nb = cell - w
+                if nb >= 0:
+                    v = grid[nb]
+                    if v == mark_a:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_b:
+                        grid[nb] = mark_b
+                        append(nb)
+                nb = cell + w
+                if nb < total:
+                    v = grid[nb]
+                    if v == mark_a:
+                        return dist_a + dist_b
+                    if v != WALL and v != mark_b:
+                        grid[nb] = mark_b
+                        append(nb)
+            front_b = nxt
+    return -1
+
+
+def solve_bytes(data):
+    answers = []
+    rows = []
+    for line in data.split(b"\n"):
+        line = line.rstrip(b"\r")
+        if line.strip() == b"":
+            if rows:
+                answers.append(solve_maze(rows))
+                rows = []
+        else:
+            rows.append(line)
+    if rows:
+        answers.append(solve_maze(rows))
+    return answers
 
 
 def main():
-    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    name = os.listdir(in_dir)[0]
-    with open(in_dir + "/" + name, "rb") as f:
-        data = f.read()
-    out = "\n".join(str(solve(chunk)) for chunk in data.split(b"\n\n"))
-    with open(out_dir + "/" + name[:-3] + ".out", "w") as f:
-        f.write(out + "\n")
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    inputs = sorted(glob(os.path.join(in_dir, "*.in")))
+    if not inputs:
+        data = sys.stdin.buffer.read()
+        out = "\n".join(str(a) for a in solve_bytes(data))
+        sys.stdout.write(out + ("\n" if out else ""))
+        return
+    os.makedirs(out_dir, exist_ok=True)
+    for path in inputs:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        answers = solve_bytes(data)
+        name = os.path.basename(path)
+        stem = name[:-3] if name.endswith(".in") else name
+        with open(os.path.join(out_dir, stem + ".out"), "w") as fh:
+            fh.write("\n".join(str(a) for a in answers))
+            if answers:
+                fh.write("\n")
 
 
-main()
+if __name__ == "__main__":
+    main()
